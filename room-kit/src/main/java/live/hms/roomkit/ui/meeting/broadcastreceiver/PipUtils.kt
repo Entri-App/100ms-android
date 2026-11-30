@@ -13,16 +13,20 @@ internal object PipUtils {
     fun  getEndCallBroadcast(activity: Activity): PendingIntent = PendingIntent.getBroadcast(
         activity,
         345,
-        Intent(PIP_ACTION_EVENT).putExtra(disconnectCallPipEvent, 345),
+        Intent(PIP_ACTION_EVENT).setPackage(activity.packageName).putExtra(disconnectCallPipEvent, 345),
         PendingIntent.FLAG_IMMUTABLE
     )
 
 
-    fun getToggleMuteBroadcast(activity: Activity) = PendingIntent.getBroadcast(
-        activity,
-        344,
-        Intent(PIP_ACTION_EVENT).putExtra(muteTogglePipEvent, 344),
-        PendingIntent.FLAG_IMMUTABLE
-    )
+    // Separate PendingIntents per mic state, so the system treats the updated action as new and redraws its icon.
+    fun getToggleMuteBroadcast(activity: Activity, isMicOn: Boolean): PendingIntent {
+        val requestCode = if (isMicOn) 344 else 346
+        return PendingIntent.getBroadcast(
+            activity,
+            requestCode,
+            Intent(PIP_ACTION_EVENT).setPackage(activity.packageName).putExtra(muteTogglePipEvent, requestCode),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
 }
