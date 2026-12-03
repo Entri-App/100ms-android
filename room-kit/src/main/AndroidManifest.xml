@@ -21,7 +21,9 @@
         <activity
             android:name=".ui.meeting.MeetingActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:excludeFromRecents="true"
             android:exported="true"
+            android:taskAffinity=":meeting"
             android:label="@string/meeting"
             android:screenOrientation="portrait"
             android:supportsPictureInPicture="true"

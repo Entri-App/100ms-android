@@ -141,10 +141,30 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
 
   private fun screenShareOverLocalVideoInGrid() {
     //hide video grid when screen share is shown!
-    binding.container.visibility = if (screenShareTrack != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true) {
+    binding.container.visibility = if (screenShareTrack != null && isInPipMode()) {
         View.GONE
     } else {
         View.VISIBLE
+    }
+  }
+
+  /**
+   * Called by the meeting screen when PiP is entered or exited. In PiP only the screen share (or one tile) is shown, without mic icons.
+   */
+  fun onPipModeChanged(inPip: Boolean) {
+    if (view == null) return
+    pipModeOverride = inPip
+    if (inPip) {
+      rebindIfUnboundForPip()
+      screenShareOverLocalVideoInGrid()
+      binding.screenShareContainer.visibility = if (screenShareTrack != null) View.VISIBLE else View.GONE
+      applyPipDecorations()
+      updateGridLayoutDimensions(binding.container)
+    } else {
+      restorePipDecorations()
+      screenShareOverLocalVideoInGrid()
+      updateGridLayoutDimensions(binding.container)
+      pipModeOverride = null
     }
   }
 
