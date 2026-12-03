@@ -32,6 +32,7 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
 
   private var screenShareTrack: MeetingTrack? = null
   private var wasLastModePip = false
+  private var isScreenShareBound = false
 
   private val mediaPlayerManager by lazy { MediaPlayerManager(lifecycle) }
 
@@ -56,6 +57,16 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
     screenShareTrack?.let {
       unbindSurfaceView(binding.screenShare, it)
     }
+    isScreenShareBound = false
+  }
+
+  private fun bindScreenShare(meetingTrack: MeetingTrack) {
+    bindSurfaceView(
+      binding.screenShare,
+      meetingTrack,
+      RendererCommon.ScalingType.SCALE_ASPECT_FIT
+    )
+    isScreenShareBound = true
   }
 
   override fun onResume() {
@@ -70,11 +81,7 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
     screenShareTrack?.let { meetingTrack ->
       binding.screenShare.raisedHand.alpha =
         visibilityOpacity(meetingTrack.peer.isHandRaised)
-      bindSurfaceView(
-        binding.screenShare,
-        meetingTrack,
-        RendererCommon.ScalingType.SCALE_ASPECT_FIT
-      )
+      bindScreenShare(meetingTrack)
       binding.screenShare.hmsVideoView.setOnLongClickListener { view ->
         openDialog(
           view as? SurfaceViewRenderer,
@@ -139,6 +146,15 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
     super.onPause()
   }
 
+  override fun onStop() {
+    super.onStop()
+    // The PiP window was closed while the meeting keeps running; onResume binds again on reopen.
+    if (wasLastModePip) {
+      unBindScreenShareTrack()
+      wasLastModePip = false
+    }
+  }
+
   private fun screenShareOverLocalVideoInGrid() {
     //hide video grid when screen share is shown!
     binding.container.visibility = if (screenShareTrack != null && isInPipMode()) {
@@ -156,15 +172,20 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
     pipModeOverride = inPip
     if (inPip) {
       rebindIfUnboundForPip()
+      // On Android 12+ auto-enter, onPause can run before PiP is reported and unbind the share.
+      screenShareTrack?.let { track ->
+        if (!isScreenShareBound) bindScreenShare(track)
+        wasLastModePip = true
+      }
       screenShareOverLocalVideoInGrid()
       binding.screenShareContainer.visibility = if (screenShareTrack != null) View.VISIBLE else View.GONE
       applyPipDecorations()
       updateGridLayoutDimensions(binding.container)
     } else {
+      pipModeOverride = null
       restorePipDecorations()
       screenShareOverLocalVideoInGrid()
       updateGridLayoutDimensions(binding.container)
-      pipModeOverride = null
     }
   }
 
@@ -221,7 +242,7 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
     // Check if the currently shared screen-share track is removed
     screenShareTrack?.let { screen ->
       if (!tracks.contains(screen)) {
-        screenShareTrack?.let { unbindSurfaceView(binding.screenShare, it) }
+        unBindScreenShareTrack()
 //        screenShareStats.close()
         screenShareTrack = null
         screenShareOverLocalVideoInGrid()
@@ -247,13 +268,7 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
       })
       screenShareTrack = screen
       screenShareOverLocalVideoInGrid()
-      if (isFragmentVisible) {
-        bindSurfaceView(
-          binding.screenShare,
-          screen,
-          RendererCommon.ScalingType.SCALE_ASPECT_FIT
-        )
-      }
+      if (isFragmentVisible) bindScreenShare(screen)
       bindVideo(binding.screenShare, screen)
       binding.screenShare.apply {
         iconAudioOff.visibility = View.GONE

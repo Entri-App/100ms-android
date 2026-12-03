@@ -135,7 +135,7 @@ class SettingsBottomSheet(
         }
         binding.btnPipMode.apply {
             visibility =
-                if ((activity as? MeetingActivity)?.isPictureInPictureSupported() == true) {
+                if ((activity as? MeetingActivity)?.canOfferPictureInPicture() == true) {
                     View.VISIBLE
                 } else {
                     View.GONE

@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.os.bundleOf
 import androidx.core.view.*
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
@@ -173,6 +174,34 @@ class MeetingFragment : Fragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = SettingsStore(requireContext())
+        childFragmentManager.registerFragmentLifecycleCallbacks(pipLayoutRestorer, false)
+        meetingViewModel.state.observeForever(endedWhileStoppedObserver)
+    }
+
+    // The view's state observer pauses while the activity is stopped, e.g. after the PiP window is
+    // closed. If the room ends or the user is removed then, leave now instead of on the next start.
+    private val endedWhileStoppedObserver = androidx.lifecycle.Observer<MeetingState> { state ->
+        if (state !is MeetingState.Disconnected || !state.goToHome) return@Observer
+        val viewStarted = view != null &&
+            viewLifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        if (viewStarted || activity == null || requireActivity().isFinishing) return@Observer
+        goToHomePage(state.removedFromRoom)
+    }
+
+    private fun isActivityInPip(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true
+
+    // A screen rebuilt while in PiP (locale or font size change) or a layout switched in PiP never gets
+    // the PiP callback, so the PiP layout is applied when its view is created.
+    private val pipLayoutRestorer = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentViewCreated(fm: FragmentManager, f: Fragment, v: View, savedInstanceState: Bundle?) {
+            if (f !is ActiveSpeakerFragment && f !is VideoGridFragment) return
+            v.post {
+                if (!isActivityInPip()) return@post
+                (f as? ActiveSpeakerFragment)?.onPipModeChanged(true)
+                (f as? VideoGridFragment)?.onPipModeChanged(true)
+            }
+        }
     }
 
     override fun onStop() {
@@ -215,6 +244,7 @@ class MeetingFragment : Fragment() {
     }
 
     override fun onDestroy() {
+        meetingViewModel.state.removeObserver(endedWhileStoppedObserver)
         // The PiP buttons only talk to the view model, so they stay registered while the view is gone.
         unregisterPipActionListener()
         super.onDestroy()
@@ -304,6 +334,7 @@ class MeetingFragment : Fragment() {
         addComposable(binding.composeView)
         registerPipActionListener()
         updatePipEndCall()
+        view.post { if (isActivityInPip()) setPipChromeVisible(false) }
 
         if (savedInstanceState != null) {
             // Recreated Fragment

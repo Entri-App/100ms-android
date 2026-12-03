@@ -198,7 +198,7 @@ class SessionOptionBottomSheet(
         val group: Group = Section().apply {
             if (meetingViewModel.isParticpantListEnabled())
             add(peerListOption)
-            if ((activity as? MeetingActivity)?.isPictureInPictureSupported() == true)
+            if ((activity as? MeetingActivity)?.canOfferPictureInPicture() == true)
                 add(pictureInPictureOption)
             if (meetingViewModel.isWhiteBoardAdmin())
             add(whiteboard)

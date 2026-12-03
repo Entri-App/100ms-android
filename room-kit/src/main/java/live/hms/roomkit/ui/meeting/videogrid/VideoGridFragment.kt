@@ -165,8 +165,9 @@ class VideoGridFragment : Fragment() {
         val hidePeerGrid = inPip && screenShareVisible
         binding.viewPagerVideoGrid.visibility = if (hidePeerGrid) View.GONE else View.VISIBLE
         binding.divider.setGuidelinePercent(if (hidePeerGrid) 1f else lastGuideLinePercentage)
-        // In PiP only the page on screen is bound: off-screen pages would keep receiving video
-        // that nobody sees. Exiting restores every page.
+        // PiP is applied only to the pages shown in the PiP window (the current screen share page, and
+        // the current peer page unless the share covers it), so no other page is bound again for PiP.
+        // Exiting restores every page.
         val peerPage = binding.viewPagerVideoGrid.currentItem
         val screenSharePage = binding.viewPagerRemoteScreenShare.currentItem
         childFragmentManager.fragments

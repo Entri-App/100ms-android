@@ -1,6 +1,7 @@
 package live.hms.roomkit.ui.meeting
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.app.ActivityManager
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.Intent
@@ -152,13 +153,18 @@ class MeetingActivity : AppCompatActivity() {
         applyPictureInPictureParams()
     }
 
+    private val joinedObserver = androidx.lifecycle.Observer<Boolean> { updateActiveMeetingState() }
+
+    /** PiP is offered in the menus only where the current layout can show it. */
+    internal fun canOfferPictureInPicture(): Boolean = isPictureInPictureSupported() && isPictureInPictureLayout()
+
     internal fun isPictureInPictureSupported(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     internal fun enterPictureInPictureFromManualAction(): Boolean {
         if (
-            !isPictureInPictureSupported() ||
+            !canOfferPictureInPicture() ||
             !isInActiveMeeting ||
             isInPictureInPictureMode
         ) {
@@ -384,6 +390,7 @@ class MeetingActivity : AppCompatActivity() {
             super.onDestroy()
             return
         }
+        meetingViewModel.joined.removeObserver(joinedObserver)
         if (runningInstance?.get() === this) runningInstance = null
         // A rotation or dark-mode switch rebuilds the screen while the meeting keeps running.
         if (!isChangingConfigurations) HMSRoomKit.updateMeetingState(isActive = false)
@@ -398,7 +405,31 @@ class MeetingActivity : AppCompatActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         HMSRoomKit.updatePictureInPictureState(isInPictureInPictureMode)
+        // Hidden from Recents only while in PiP, so a meeting that is in the background without PiP
+        // (Home on a screen that doesn't auto-enter, or the PiP window closed) can still be reopened.
+        setTaskExcludedFromRecents(isInPictureInPictureMode)
         findMeetingFragment(supportFragmentManager)?.setPipChromeVisible(!isInPictureInPictureMode)
+    }
+
+    override fun finish() {
+        // The meeting task is empty once the meeting ends; keep its card out of Recents.
+        if (!isDuplicate) setTaskExcludedFromRecents(true)
+        super.finish()
+    }
+
+    private fun setTaskExcludedFromRecents(excluded: Boolean) {
+        try {
+            val activityManager = getSystemService(ActivityManager::class.java) ?: return
+            activityManager.appTasks
+                .firstOrNull { task ->
+                    val info = task.taskInfo
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.taskId == taskId
+                    else @Suppress("DEPRECATION") info.persistentId == taskId
+                }
+                ?.setExcludeFromRecents(excluded)
+        } catch (exception: RuntimeException) {
+            Log.w("MeetingActivity", "Unable to update the meeting's Recents entry", exception)
+        }
     }
 
     private fun findMeetingFragment(fragmentManager: androidx.fragment.app.FragmentManager): MeetingFragment? {
@@ -411,7 +442,9 @@ class MeetingActivity : AppCompatActivity() {
 
     private fun initObservers() {
         // Start foreground service when user joins the meeting (any role)
-        meetingViewModel.joined.observe(this) { updateActiveMeetingState() }
+        // Kept for the activity's lifetime: the meeting can end while the activity is stopped (PiP closed),
+        // and isMeetingActive must turn off then, not when the screen is next started.
+        meetingViewModel.joined.observeForever(joinedObserver)
         meetingViewModel.meetingViewMode.observe(this) { applyPictureInPictureParams() }
         meetingViewModel.recordingState.observe(this) {
             invalidateOptionsMenu()
