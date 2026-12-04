@@ -1,6 +1,11 @@
 package live.hms.roomkit.ui.meeting
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.app.ActivityManager
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -24,6 +29,7 @@ import live.hms.roomkit.R
 import live.hms.roomkit.animation.RootViewDeferringInsetsCallback
 import live.hms.roomkit.databinding.ActivityMeetingBinding
 import live.hms.roomkit.ui.HMSPrebuiltOptions
+import live.hms.roomkit.ui.HMSRoomKit
 import live.hms.roomkit.ui.meeting.participants.ParticipantsFragment
 import live.hms.roomkit.ui.notification.CardStackLayoutManager
 import live.hms.roomkit.ui.notification.CardStackListener
@@ -46,6 +52,14 @@ import live.hms.roomkit.util.TOKEN
 import live.hms.roomkit.util.init
 
 class MeetingActivity : AppCompatActivity() {
+
+    companion object {
+        // The meeting screen that is already running. A second instance would join the meeting again.
+        private var runningInstance: java.lang.ref.WeakReference<MeetingActivity>? = null
+    }
+
+    // True for an instance that only hands off to the running meeting screen and closes.
+    private var isDuplicate = false
 
     var requestedPermissions: Array<String> = arrayOf()
     private var _binding: ActivityMeetingBinding? = null
@@ -96,6 +110,7 @@ class MeetingActivity : AppCompatActivity() {
             ) == PackageManager.PERMISSION_GRANTED
 
             if (!hasPermission) {
+                suppressAutoPictureInPictureForOwnScreen()
                 notificationPermissionLauncher.launch(POST_NOTIFICATIONS)
             }
         }
@@ -110,6 +125,7 @@ class MeetingActivity : AppCompatActivity() {
         val joined = meetingViewModel.joined.value == true
         val wasInActiveMeeting = isInActiveMeeting
         isInActiveMeeting = joined
+        HMSRoomKit.updateMeetingState(joined)
 
         // Start service when user joins meeting (while app is still in foreground)
         if (isInActiveMeeting && !wasInActiveMeeting) {
@@ -133,10 +149,157 @@ class MeetingActivity : AppCompatActivity() {
         if (!isInActiveMeeting && wasInActiveMeeting) {
             CallForegroundService.stop(this)
         }
+
+        applyPictureInPictureParams()
+    }
+
+    private val joinedObserver = androidx.lifecycle.Observer<Boolean> { updateActiveMeetingState() }
+
+    /** PiP is offered in the menus only where the current layout can show it. */
+    internal fun canOfferPictureInPicture(): Boolean = isPictureInPictureSupported() && isPictureInPictureLayout()
+
+    internal fun isPictureInPictureSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    internal fun enterPictureInPictureFromManualAction(): Boolean {
+        if (
+            !canOfferPictureInPicture() ||
+            !isInActiveMeeting ||
+            isInPictureInPictureMode
+        ) {
+            return false
+        }
+
+        return try {
+            enterPictureInPictureMode()
+            true
+        } catch (exception: IllegalStateException) {
+            Log.w("MeetingActivity", "Unable to enter picture-in-picture mode", exception)
+            false
+        }
+    }
+
+    private var pipActions: List<RemoteAction> = emptyList()
+
+    // True while this activity is opening one of its own screens (screen share consent, a file picker,
+    // a permission prompt), so leaving for that screen doesn't put the meeting into PiP.
+    private var isOpeningOwnScreen = false
+
+    /** Sets the buttons shown in the PiP window. */
+    internal fun setPictureInPictureActions(actions: List<RemoteAction>) {
+        pipActions = actions
+        applyPictureInPictureParams()
+    }
+
+    // Only the layouts that handle PiP (one tile or the screen share, video kept bound) auto-enter.
+    // Pinned, audio-only and HLS views would show a blank or full-size UI in the PiP window.
+    private fun isPictureInPictureLayout(): Boolean =
+        when (meetingViewModel.meetingViewMode.value) {
+            MeetingViewMode.GRID, MeetingViewMode.ACTIVE_SPEAKER -> true
+            else -> false
+        }
+
+    // Other screens in the meeting graph (role preview, participants and so on) aren't built for the PiP window.
+    private var isOnMeetingScreen = false
+    private var isWatchingDestinations = false
+
+    private fun shouldAutoEnterPictureInPicture(): Boolean =
+        isInActiveMeeting && !isOpeningOwnScreen && !isFinishing && isOnMeetingScreen && isPictureInPictureLayout()
+
+    // Brings this running meeting screen to the front in its own task, expanding it if it's in PiP.
+    private fun bringToFront() {
+        try {
+            startActivity(
+                Intent(this, MeetingActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+        } catch (exception: RuntimeException) {
+            Log.w("MeetingActivity", "Unable to bring the running meeting to the front", exception)
+        }
+    }
+
+    /**
+     * Brings the meeting back to full screen from PiP. Android has no call to leave PiP, so the activity
+     * starts itself again: SINGLE_TOP hands the intent to this running instance instead of creating a new one,
+     * and bringing it to the front expands the PiP window. The meeting notification uses the same flags.
+     */
+    internal fun expandFromPictureInPicture(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode || isFinishing) return false
+        return try {
+            startActivity(
+                Intent(this, MeetingActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+            true
+        } catch (exception: RuntimeException) {
+            Log.w("MeetingActivity", "Unable to expand from picture-in-picture mode", exception)
+            false
+        }
+    }
+
+    private fun applyPictureInPictureParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isPictureInPictureSupported()) return
+        val builder = PictureInPictureParams.Builder().setActions(pipActions)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Android 12+ enters PiP on its own when the user goes home during a meeting.
+            builder.setAutoEnterEnabled(shouldAutoEnterPictureInPicture())
+        }
+        try {
+            setPictureInPictureParams(builder.build())
+        } catch (exception: IllegalStateException) {
+            Log.w("MeetingActivity", "Unable to update picture-in-picture params", exception)
+        }
+    }
+
+    private fun suppressAutoPictureInPictureForOwnScreen() {
+        if (isOpeningOwnScreen || !isInActiveMeeting) return
+        isOpeningOwnScreen = true
+        applyPictureInPictureParams()
+    }
+
+    // Activity Result launchers and startActivity calls from this activity and its fragments all go through here.
+    @Deprecated("Deprecated in Java")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        suppressAutoPictureInPictureForOwnScreen()
+        try {
+            super.startActivityForResult(intent, requestCode, options)
+        } catch (exception: RuntimeException) {
+            isOpeningOwnScreen = false
+            applyPictureInPictureParams()
+            throw exception
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isOpeningOwnScreen) {
+            isOpeningOwnScreen = false
+            applyPictureInPictureParams()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12+ handles this through setAutoEnterEnabled in applyPictureInPictureParams.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && shouldAutoEnterPictureInPicture()) {
+            enterPictureInPictureFromManualAction()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The meeting runs in its own task (taskAffinity ":meeting"). A launch that targets that task when the
+        // meeting is still in the app's task, like the call notification, creates a second instance here.
+        val running = runningInstance?.get()
+        if (running != null && running !== this && !running.isFinishing && !running.isDestroyed) {
+            isDuplicate = true
+            running.bringToFront()
+            // A duplicate in its own new task would leave that empty task's card in Recents.
+            if (isTaskRoot) finishAndRemoveTask() else finish()
+            return
+        }
+        runningInstance = java.lang.ref.WeakReference(this)
         _binding = ActivityMeetingBinding.inflate(layoutInflater)
         setContentView(binding.root)
         supportActionBar?.setDisplayShowTitleEnabled(false)
@@ -194,6 +357,12 @@ class MeetingActivity : AppCompatActivity() {
                         event.permissions
                     }
                     requestedPermissions = permissions
+                    // The launcher returns without showing a prompt when everything is already granted,
+                    // and onResume wouldn't run to turn auto-enter back on.
+                    val willShowPrompt = permissions.any {
+                        ContextCompat.checkSelfPermission(this@MeetingActivity, it) != PackageManager.PERMISSION_GRANTED
+                    }
+                    if (willShowPrompt) suppressAutoPictureInPictureForOwnScreen()
                     requestPermissionLauncher.launch(permissions)
                 }
             }
@@ -218,14 +387,70 @@ class MeetingActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (isDuplicate) {
+            super.onDestroy()
+            return
+        }
+        meetingViewModel.joined.removeObserver(joinedObserver)
+        if (runningInstance?.get() === this) runningInstance = null
+        // A rotation or dark-mode switch rebuilds the screen while the meeting keeps running.
+        if (!isChangingConfigurations) HMSRoomKit.updateMeetingState(isActive = false)
         super.onDestroy()
         CallForegroundService.stop(this)
         _binding = null
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        HMSRoomKit.updatePictureInPictureState(isInPictureInPictureMode)
+        // Hidden from Recents only while in PiP, so a meeting that is in the background without PiP
+        // (Home on a screen that doesn't auto-enter, or the PiP window closed) can still be reopened.
+        // A meeting that ends in PiP calls finish() before this exit callback arrives; finish() has
+        // already hidden the task, so leave it hidden.
+        if (!isFinishing) setTaskExcludedFromRecents(isInPictureInPictureMode)
+        findMeetingFragment(supportFragmentManager)?.setPipChromeVisible(!isInPictureInPictureMode)
+    }
+
+    override fun finish() {
+        // The meeting's own task (it moves there on entering PiP) is empty once the meeting ends, so
+        // keep its card out of Recents. Before PiP the meeting sits in the host app's task, which must
+        // stay in Recents.
+        if (!isDuplicate && isTaskRoot) setTaskExcludedFromRecents(true)
+        super.finish()
+    }
+
+    private fun setTaskExcludedFromRecents(excluded: Boolean) {
+        try {
+            val activityManager = getSystemService(ActivityManager::class.java) ?: return
+            activityManager.appTasks
+                .firstOrNull { task ->
+                    val info = task.taskInfo
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.taskId == taskId
+                    else @Suppress("DEPRECATION") info.persistentId == taskId
+                }
+                ?.setExcludeFromRecents(excluded)
+        } catch (exception: RuntimeException) {
+            Log.w("MeetingActivity", "Unable to update the meeting's Recents entry", exception)
+        }
+    }
+
+    private fun findMeetingFragment(fragmentManager: androidx.fragment.app.FragmentManager): MeetingFragment? {
+        for (fragment in fragmentManager.fragments) {
+            if (fragment is MeetingFragment) return fragment
+            findMeetingFragment(fragment.childFragmentManager)?.let { return it }
+        }
+        return null
+    }
+
     private fun initObservers() {
         // Start foreground service when user joins the meeting (any role)
-        meetingViewModel.joined.observe(this) { updateActiveMeetingState() }
+        // Kept for the activity's lifetime: the meeting can end while the activity is stopped (PiP closed),
+        // and isMeetingActive must turn off then, not when the screen is next started.
+        meetingViewModel.joined.observeForever(joinedObserver)
+        meetingViewModel.meetingViewMode.observe(this) { applyPictureInPictureParams() }
         meetingViewModel.recordingState.observe(this) {
             invalidateOptionsMenu()
         }
@@ -265,6 +490,13 @@ class MeetingActivity : AppCompatActivity() {
                   navGraph.setStartDestination(R.id.MeetingFragment)
                 }
                 navController.setGraph(navGraph, intent.extras)
+                if (!isWatchingDestinations) {
+                    isWatchingDestinations = true
+                    navController.addOnDestinationChangedListener { _, destination, _ ->
+                        isOnMeetingScreen = destination.id == R.id.MeetingFragment
+                        applyPictureInPictureParams()
+                    }
+                }
             } else {
                 Toast.makeText(this@MeetingActivity, "Error while Getting Room Layout Data", Toast.LENGTH_SHORT).show()
                 finish()
