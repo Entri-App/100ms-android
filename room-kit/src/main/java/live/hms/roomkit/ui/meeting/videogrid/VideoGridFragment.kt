@@ -156,6 +156,30 @@ class VideoGridFragment : Fragment() {
         }
     }
 
+    private var isPipActive = false
+
+    fun onPipModeChanged(inPip: Boolean) {
+        if (view == null) return
+        isPipActive = inPip
+        val screenShareVisible = binding.screenShareContainer.visibility == View.VISIBLE
+        val hidePeerGrid = inPip && screenShareVisible
+        binding.viewPagerVideoGrid.visibility = if (hidePeerGrid) View.GONE else View.VISIBLE
+        binding.divider.setGuidelinePercent(if (hidePeerGrid) 1f else lastGuideLinePercentage)
+        // PiP is applied only to the pages shown in the PiP window (the current screen share page, and
+        // the current peer page unless the share covers it), so no other page is bound again for PiP.
+        // Exiting restores every page.
+        val peerPage = binding.viewPagerVideoGrid.currentItem
+        val screenSharePage = binding.viewPagerRemoteScreenShare.currentItem
+        childFragmentManager.fragments
+            .filterIsInstance<live.hms.roomkit.ui.meeting.commons.VideoGridBaseFragment>()
+            .filter { fragment ->
+                !inPip || fragment !is VideoGridPageFragment ||
+                    fragment.isPage(screenSharePage, screenShare = true) ||
+                    (!hidePeerGrid && fragment.isPage(peerPage, screenShare = false))
+            }
+            .forEach { it.applyPipMode(inPip) }
+    }
+
     override fun onPause() {
         super.onPause()
         if (localMeeting == null) return
@@ -490,6 +514,7 @@ class VideoGridFragment : Fragment() {
                     binding.divider.setGuidelinePercent(newGuideLinePercentage)
                     lastGuideLinePercentage = newGuideLinePercentage
                 }
+                if (isPipActive) onPipModeChanged(true)
 
                 if (screenShareTrackList.size > 1 && hasScreenShareOverriddenWhiteboard) {
                     binding.tabLayoutDotsRemoteScreenShare.show()

@@ -36,6 +36,10 @@ class VideoGridPageFragment : VideoGridBaseFragment() {
   private val pageIndex by lazy { requireArguments()[BUNDLE_PAGE_INDEX] as Int }
   private val isScreenShare by lazy { requireArguments()[BUNDLE_IS_SCREEN_SHARE] as Boolean }
 
+  /** The two pagers share one FragmentManager, so pages are told apart by their arguments, not their tags. */
+  internal fun isPage(index: Int, screenShare: Boolean): Boolean =
+    pageIndex == index && isScreenShare == screenShare
+
   override fun onCreateView(
     inflater: LayoutInflater,
     container: ViewGroup?,
