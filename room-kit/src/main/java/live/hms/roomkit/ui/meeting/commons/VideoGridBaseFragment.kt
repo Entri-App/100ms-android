@@ -65,6 +65,8 @@ abstract class VideoGridBaseFragment : Fragment() {
     private set
 
   private var wasLastModePip = false
+  // Set when onStop unbinds the views while in PiP, so onStart can bind them again.
+  private var unboundByPipStop = false
   private var wasLastSpeakingViewIndex = 0
   private lateinit var gridLayout : GridLayout
 
@@ -618,8 +620,19 @@ abstract class VideoGridBaseFragment : Fragment() {
     }
   }
 
+  override fun onStart() {
+    super.onStart()
+    // The screen was locked and unlocked during PiP: the activity only restarts, so onResume
+    // doesn't run and the PiP window would stay black.
+    if (unboundByPipStop && isInPipMode()) {
+      unboundByPipStop = false
+      rebindIfUnboundForPip()
+    }
+  }
+
   override fun onResume() {
     super.onResume()
+    unboundByPipStop = false
     if (wasLastModePip) {
       //force pip mode layout refresh
       hideOrShowGridsForPip(null)
@@ -667,12 +680,13 @@ abstract class VideoGridBaseFragment : Fragment() {
 
   override fun onStop() {
     super.onStop()
-    // The PiP window was closed while the meeting keeps running: nothing is on screen, so stop
-    // receiving video. onResume binds again when the meeting is reopened.
+    // Stopped in PiP (the window was closed, or the screen was locked): nothing is on screen, so
+    // stop receiving video. onResume binds again when the meeting is reopened, onStart on unlock.
     if (wasLastModePip && isFragmentVisible) {
       unbindViews()
       isFragmentVisible = false
       wasLastModePip = false
+      unboundByPipStop = true
     }
   }
 

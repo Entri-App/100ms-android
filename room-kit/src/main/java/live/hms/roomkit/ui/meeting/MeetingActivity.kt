@@ -412,8 +412,10 @@ class MeetingActivity : AppCompatActivity() {
     }
 
     override fun finish() {
-        // The meeting task is empty once the meeting ends; keep its card out of Recents.
-        if (!isDuplicate) setTaskExcludedFromRecents(true)
+        // The meeting's own task (it moves there on entering PiP) is empty once the meeting ends, so
+        // keep its card out of Recents. Before PiP the meeting sits in the host app's task, which must
+        // stay in Recents.
+        if (!isDuplicate && isTaskRoot) setTaskExcludedFromRecents(true)
         super.finish()
     }
 

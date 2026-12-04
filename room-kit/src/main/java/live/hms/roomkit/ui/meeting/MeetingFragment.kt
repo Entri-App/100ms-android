@@ -179,13 +179,20 @@ class MeetingFragment : Fragment() {
     }
 
     // The view's state observer pauses while the activity is stopped, e.g. after the PiP window is
-    // closed. If the room ends or the user is removed then, leave now instead of on the next start.
+    // closed. If the host ends the room or removes the user then, leave now instead of on the next start.
     private val endedWhileStoppedObserver = androidx.lifecycle.Observer<MeetingState> { state ->
-        if (state !is MeetingState.Disconnected || !state.goToHome) return@Observer
+        if (state !is MeetingState.ForceLeave &&
+            (state !is MeetingState.Disconnected || !state.goToHome)
+        ) return@Observer
         val viewStarted = view != null &&
             viewLifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
         if (viewStarted || activity == null || requireActivity().isFinishing) return@Observer
-        goToHomePage(state.removedFromRoom)
+        when (state) {
+            // leaveMeeting posts Disconnected(goToHome = true), which this observer then handles.
+            is MeetingState.ForceLeave -> meetingViewModel.leaveMeeting(state.details)
+            is MeetingState.Disconnected -> goToHomePage(state.removedFromRoom)
+            else -> Unit
+        }
     }
 
     private fun isActivityInPip(): Boolean =

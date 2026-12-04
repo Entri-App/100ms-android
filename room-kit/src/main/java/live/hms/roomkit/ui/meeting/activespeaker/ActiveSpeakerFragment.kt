@@ -33,6 +33,8 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
   private var screenShareTrack: MeetingTrack? = null
   private var wasLastModePip = false
   private var isScreenShareBound = false
+  // Set when onStop unbinds the share while in PiP, so onStart can bind it again.
+  private var shareUnboundByPipStop = false
 
   private val mediaPlayerManager by lazy { MediaPlayerManager(lifecycle) }
 
@@ -69,7 +71,20 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
     isScreenShareBound = true
   }
 
+  override fun onStart() {
+    super.onStart()
+    // The screen was locked and unlocked during PiP: only onStart runs, so bind the share again.
+    if (shareUnboundByPipStop && isInPipMode()) {
+      shareUnboundByPipStop = false
+      screenShareTrack?.let { track ->
+        if (!isScreenShareBound) bindScreenShare(track)
+        wasLastModePip = true
+      }
+    }
+  }
+
   override fun onResume() {
+    shareUnboundByPipStop = false
     if (wasLastModePip) {
       //if it's coming back from pip --> full screen i.e [pause --> resume] we wont' bind the screenshare track again since we never removed it in the first place
       super.onResume()
@@ -148,10 +163,12 @@ class ActiveSpeakerFragment : VideoGridBaseFragment() {
 
   override fun onStop() {
     super.onStop()
-    // The PiP window was closed while the meeting keeps running; onResume binds again on reopen.
+    // Stopped in PiP (the window was closed, or the screen was locked); onResume binds again on
+    // reopen, onStart on unlock.
     if (wasLastModePip) {
       unBindScreenShareTrack()
       wasLastModePip = false
+      shareUnboundByPipStop = true
     }
   }
 
