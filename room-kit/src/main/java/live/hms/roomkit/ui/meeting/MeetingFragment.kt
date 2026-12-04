@@ -24,7 +24,6 @@ import android.widget.RelativeLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity.RESULT_OK
 import androidx.compose.foundation.background
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.os.bundleOf
 import androidx.core.view.*
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
@@ -174,6 +174,41 @@ class MeetingFragment : Fragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = SettingsStore(requireContext())
+        childFragmentManager.registerFragmentLifecycleCallbacks(pipLayoutRestorer, false)
+        meetingViewModel.state.observeForever(endedWhileStoppedObserver)
+    }
+
+    // The view's state observer pauses while the activity is stopped, e.g. after the PiP window is
+    // closed. If the host ends the room or removes the user then, leave now instead of on the next start.
+    private val endedWhileStoppedObserver = androidx.lifecycle.Observer<MeetingState> { state ->
+        if (state !is MeetingState.ForceLeave &&
+            (state !is MeetingState.Disconnected || !state.goToHome)
+        ) return@Observer
+        val viewStarted = view != null &&
+            viewLifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        if (viewStarted || activity == null || requireActivity().isFinishing) return@Observer
+        when (state) {
+            // leaveMeeting posts Disconnected(goToHome = true), which this observer then handles.
+            is MeetingState.ForceLeave -> meetingViewModel.leaveMeeting(state.details)
+            is MeetingState.Disconnected -> goToHomePage(state.removedFromRoom)
+            else -> Unit
+        }
+    }
+
+    private fun isActivityInPip(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true
+
+    // A screen rebuilt while in PiP (locale or font size change) or a layout switched in PiP never gets
+    // the PiP callback, so the PiP layout is applied when its view is created.
+    private val pipLayoutRestorer = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentViewCreated(fm: FragmentManager, f: Fragment, v: View, savedInstanceState: Bundle?) {
+            if (f !is ActiveSpeakerFragment && f !is VideoGridFragment) return
+            v.post {
+                if (!isActivityInPip()) return@post
+                (f as? ActiveSpeakerFragment)?.onPipModeChanged(true)
+                (f as? VideoGridFragment)?.onPipModeChanged(true)
+            }
+        }
     }
 
     override fun onStop() {
@@ -208,7 +243,17 @@ class MeetingFragment : Fragment() {
             }
         }
 
+    override fun onDestroyView() {
+        // These hold views from the view being destroyed.
+        pipHiddenViews.clear()
+        isPipChromeHidden = false
+        super.onDestroyView()
+    }
+
     override fun onDestroy() {
+        meetingViewModel.state.removeObserver(endedWhileStoppedObserver)
+        // The PiP buttons only talk to the view model, so they stay registered while the view is gone.
+        unregisterPipActionListener()
         super.onDestroy()
         isCountdownManuallyCancelled = true
         hasStartedHls = false
@@ -294,6 +339,9 @@ class MeetingFragment : Fragment() {
         super.onViewCreated(view, savedInstanceState)
         binding.applyTheme()
         addComposable(binding.composeView)
+        registerPipActionListener()
+        updatePipEndCall()
+        view.post { if (isActivityInPip()) setPipChromeVisible(false) }
 
         if (savedInstanceState != null) {
             // Recreated Fragment
@@ -705,6 +753,8 @@ class MeetingFragment : Fragment() {
                 }
 
                 is MeetingState.RoleChangeRequest -> {
+                    // The stage invite's role preview isn't built for the PiP window, so bring the meeting back to full screen.
+                    (activity as? MeetingActivity)?.expandFromPictureInPicture()
                     //TODO remove from nav graph
                     findNavController().navigate(MeetingFragmentDirections.actionMeetingFragmentToRolePreviewFragment())
                 }
@@ -776,7 +826,7 @@ class MeetingFragment : Fragment() {
         meetingViewModel.isLocalAudioPresent.observe(viewLifecycleOwner) { allowed ->
             binding.buttonToggleAudio.visibility = if (allowed) View.VISIBLE else View.GONE
             //to show or hide mic icon [eg in HLS mode mic is not required]
-
+            updatePipMicState(allowed, meetingViewModel.isLocalAudioEnabled.value == true)
         }
 
         meetingViewModel.isLocalVideoPresent.observe(viewLifecycleOwner) { allowed ->
@@ -800,6 +850,7 @@ class MeetingFragment : Fragment() {
 
         meetingViewModel.isLocalAudioEnabled.observe(viewLifecycleOwner) { enabled ->
             //enable/disable mic on/off state
+            updatePipMicState(meetingViewModel.isLocalAudioPresent.value == true, enabled)
             (binding.buttonToggleAudio as? ShapeableImageView)?.apply {
 
                 if (enabled) {
@@ -838,12 +889,61 @@ class MeetingFragment : Fragment() {
     }
 
 
+    private val pipHiddenViews = mutableListOf<Pair<View, Int>>()
+    private var isPipChromeHidden = false
+
+    fun setPipChromeVisible(visible: Boolean) {
+        val root = view as? ViewGroup ?: return
+        val mainSpeaker = binding.fragmentContainer
+        val hostedFragment = childFragmentManager.findFragmentById(R.id.fragment_container)
+        (hostedFragment as? ActiveSpeakerFragment)?.onPipModeChanged(!visible)
+        (hostedFragment as? VideoGridFragment)?.onPipModeChanged(!visible)
+        if (visible) {
+            isPipChromeHidden = false
+            pipHiddenViews.forEach { (child, visibility) -> child.visibility = visibility }
+            pipHiddenViews.clear()
+        } else {
+            if (isPipChromeHidden) return
+            isPipChromeHidden = true
+            for (index in 0 until root.childCount) {
+                val child = root.getChildAt(index)
+                if (child === mainSpeaker || child.visibility == View.GONE) continue
+                pipHiddenViews += child to child.visibility
+                child.visibility = View.GONE
+            }
+        }
+    }
+
+    /**
+     * Sets the visibility of a direct child of the meeting's root view. While PiP hides the meeting UI,
+     * the value is saved and applied when PiP ends, so the view doesn't appear inside the PiP window.
+     */
+    private fun setChromeVisibility(child: View, visibility: Int) {
+        if (!isPipChromeHidden || child === binding.fragmentContainer) {
+            child.visibility = visibility
+            return
+        }
+        val index = pipHiddenViews.indexOfFirst { it.first === child }
+        when {
+            index >= 0 -> pipHiddenViews[index] = child to visibility
+            visibility != View.GONE -> pipHiddenViews += child to visibility
+        }
+    }
+
+    private var isPipActionListenerRegistered = false
+
     private fun registerPipActionListener() {
-        activity?.let { pipReceiver.register(it) }
+        if (isPipActionListenerRegistered) return
+        activity?.let {
+            pipReceiver.register(it)
+            isPipActionListenerRegistered = true
+        }
     }
 
     private fun unregisterPipActionListener() {
+        if (!isPipActionListenerRegistered) return
         activity?.let { pipReceiver.unregister(it) }
+        isPipActionListenerRegistered = false
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
@@ -872,7 +972,7 @@ class MeetingFragment : Fragment() {
                     ),
                     "Toggle Audio",
                     "",
-                    PipUtils.getToggleMuteBroadcast(requireActivity())
+                    PipUtils.getToggleMuteBroadcast(requireActivity(), isMicOn)
                 )
             } else {
                 pipActionsMap.remove(muteTogglePipEvent)
@@ -1065,6 +1165,8 @@ class MeetingFragment : Fragment() {
     }
 
     private fun showControlBars(shouldHideAfterDelay : Boolean) {
+        // The control bars come back with the rest of the meeting UI when PiP ends.
+        if (isPipChromeHidden) return
         controlBarsVisible = true
         binding.bottomControls.maxHeight = Int.MAX_VALUE
 
@@ -1202,20 +1304,19 @@ class MeetingFragment : Fragment() {
     }
 
     private fun hideProgressBar() {
-        var isInPIPMode = false
         binding.fragmentContainer.visibility = View.VISIBLE
-        if (!isInPIPMode && (meetingViewModel.meetingViewMode.value is MeetingViewMode.HLS_VIEWER).not()){
-            binding.bottomControls.visibility = View.VISIBLE
+        if (meetingViewModel.meetingViewMode.value !is MeetingViewMode.HLS_VIEWER) {
+            setChromeVisibility(binding.bottomControls, View.VISIBLE)
         }
-        binding.progressBar.root.visibility = View.GONE
+        setChromeVisibility(binding.progressBar.root, View.GONE)
     }
 
     private fun showProgressBar() {
         binding.fragmentContainer.visibility = View.VISIBLE
-        if(meetingViewModel.meetingViewMode.value !is MeetingViewMode.HLS_VIEWER)
-            binding.bottomControls.visibility = View.VISIBLE
-
-        binding.progressBar.root.visibility = View.VISIBLE
+        if (meetingViewModel.meetingViewMode.value !is MeetingViewMode.HLS_VIEWER) {
+            setChromeVisibility(binding.bottomControls, View.VISIBLE)
+        }
+        setChromeVisibility(binding.progressBar.root, View.VISIBLE)
     }
 
     private fun initButtons() {
@@ -1530,22 +1631,19 @@ class MeetingFragment : Fragment() {
         meetingViewModel.stopScreenshare()
     }
 
-    //entry point to start PIP mode
-    @RequiresApi(Build.VERSION_CODES.N)
-    private fun launchPipMode() {
-
-        activity?.enterPictureInPictureMode()
-    }
-
     val pipActionsMap = mutableMapOf<String, RemoteAction>()
 
     private fun updatePipActions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            activity?.setPictureInPictureParams(
-                PictureInPictureParams.Builder()
-                    .setActions(pipActionsMap.map { it.value }.toList())
-                    .build()
-            )
+            val actions = pipActionsMap.values.toList()
+            val meetingActivity = activity as? MeetingActivity
+            if (meetingActivity != null) {
+                meetingActivity.setPictureInPictureActions(actions)
+            } else {
+                activity?.setPictureInPictureParams(
+                    PictureInPictureParams.Builder().setActions(actions).build()
+                )
+            }
         }
     }
 
