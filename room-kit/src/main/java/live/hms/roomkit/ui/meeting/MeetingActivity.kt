@@ -295,7 +295,8 @@ class MeetingActivity : AppCompatActivity() {
         if (running != null && running !== this && !running.isFinishing && !running.isDestroyed) {
             isDuplicate = true
             running.bringToFront()
-            finish()
+            // A duplicate in its own new task would leave that empty task's card in Recents.
+            if (isTaskRoot) finishAndRemoveTask() else finish()
             return
         }
         runningInstance = java.lang.ref.WeakReference(this)
@@ -407,7 +408,9 @@ class MeetingActivity : AppCompatActivity() {
         HMSRoomKit.updatePictureInPictureState(isInPictureInPictureMode)
         // Hidden from Recents only while in PiP, so a meeting that is in the background without PiP
         // (Home on a screen that doesn't auto-enter, or the PiP window closed) can still be reopened.
-        setTaskExcludedFromRecents(isInPictureInPictureMode)
+        // A meeting that ends in PiP calls finish() before this exit callback arrives; finish() has
+        // already hidden the task, so leave it hidden.
+        if (!isFinishing) setTaskExcludedFromRecents(isInPictureInPictureMode)
         findMeetingFragment(supportFragmentManager)?.setPipChromeVisible(!isInPictureInPictureMode)
     }
 
